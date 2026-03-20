@@ -11,21 +11,53 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import edge_tts
+import numpy as np
 import srt
 from loguru import logger
 import moviepy.editor as mp
 import moviepy.video.fx.all as vfx
 import moviepy.audio.fx.all as afx
+from moviepy.audio.AudioClip import AudioArrayClip
+from PIL import Image, ImageDraw, ImageFont
 
 
 DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
 DEFAULT_TRANSITION_DURATION = 0.4
+
+
+def db_to_mul(db: float) -> float:
+    return float(10 ** (-float(db) / 20.0))
+
+
+def normalize_encoding(enc: Optional[str]) -> str:
+    raw = (enc or "utf-8").strip().lower().replace("_", "-")
+    if raw in {"utf8", "utf-8"}:
+        return "utf-8"
+    if raw in {"utf8-bom", "utf-8-bom", "utf-8 bom", "utf8 bom", "utf-8-sig"}:
+        return "utf-8-sig"
+    return enc or "utf-8"
+
+
+def compute_output_paths(output_config: Dict[str, Any]) -> Tuple[str, str, str]:
+    if output_config.get("path"):
+        main_video_path = str(output_config.get("path"))
+        srt_path = str(output_config.get("srt_path") or "output/output.srt")
+        final_with_subs_path = str(output_config.get("final_with_subs_path") or "output/output_with_subs.mp4")
+        return main_video_path, srt_path, final_with_subs_path
+
+    directory = str(output_config.get("directory") or "output")
+    basename = str(output_config.get("basename") or "output")
+    main_video_path = os.path.join(directory, f"{basename}.mp4")
+    srt_path = os.path.join(directory, f"{basename}.srt")
+    final_with_subs_path = os.path.join(directory, f"{basename}_with_subs.mp4")
+    return main_video_path, srt_path, final_with_subs_path
 
 
 def parse_time(time_str: str) -> float:
@@ -64,11 +96,38 @@ async def tts_to_file(text: str, voice: str, out_path: str) -> float:
         audio_clip.close()
 
 
+def mock_tts_to_file(text: str, out_path: str, duration_override: Optional[float] = None) -> float:
+    ensure_dir(out_path)
+    duration = float(duration_override) if duration_override is not None else float(max(0.6, min(1.2, 0.04 * len(text or ""))))
+    sample_rate = 44100
+    t = np.linspace(0.0, duration, int(duration * sample_rate), endpoint=False)
+    tone = 0.2 * np.sin(2 * np.pi * 440.0 * t)
+    audio = np.stack([tone, tone], axis=1).astype(np.float32)
+    clip = AudioArrayClip(audio, fps=sample_rate)
+    try:
+        clip.write_audiofile(out_path, fps=sample_rate, bitrate="64k", logger=None)
+    finally:
+        clip.close()
+    return duration
+
+
 def tts_to_file_sync(text: str, voice: str, out_path: str) -> float:
+    if voice.startswith("__mock__"):
+        logger.warning("当前 voice={} 为 mock 模式，会生成蜂鸣音用于测试", voice)
+        duration_override: Optional[float] = None
+        if voice.startswith("__mock__:"):
+            raw = voice.split(":", 1)[1].strip()
+            if raw:
+                duration_override = float(raw)
+        return mock_tts_to_file(text, out_path, duration_override=duration_override)
     return asyncio.run(tts_to_file(text, voice, out_path))
 
 
-def crop_to_vertical_9_16(clip: mp.VideoClip, target_size: Tuple[int, int]) -> mp.VideoClip:
+def fit_to_target(
+    clip: mp.VideoClip,
+    target_size: Tuple[int, int],
+    fit: str,
+) -> mp.VideoClip:
     target_w, target_h = int(target_size[0]), int(target_size[1])
     w, h = clip.size
     target_ratio = target_w / target_h
@@ -79,6 +138,13 @@ def crop_to_vertical_9_16(clip: mp.VideoClip, target_size: Tuple[int, int]) -> m
 
     if abs(current_ratio - target_ratio) < 1e-3:
         return clip.resize(newsize=(target_w, target_h))
+
+    mode = str(fit or "cover").strip().lower()
+    if mode in {"contain", "fit", "letterbox"}:
+        scale = min(target_w / w, target_h / h)
+        resized = clip.resize(scale)
+        bg = mp.ColorClip(size=(target_w, target_h), color=(0, 0, 0)).set_duration(resized.duration)
+        return mp.CompositeVideoClip([bg, resized.set_position("center")]).set_duration(resized.duration)
 
     if current_ratio > target_ratio:
         new_w = int(h * target_ratio)
@@ -100,8 +166,143 @@ def stable_hash(text: str) -> str:
 
 
 def escape_ffmpeg_filter_path(path: str) -> str:
-    escaped = path.replace("\\", "\\\\").replace("'", "\\'")
-    return escaped
+    mapping = {
+        "\\": "\\\\",
+        ":": "\\:",
+        ",": "\\,",
+        "'": "\\'",
+        "[": "\\[",
+        "]": "\\]",
+        ";": "\\;",
+    }
+    buf: List[str] = []
+    for ch in str(path):
+        buf.append(mapping.get(ch, ch))
+    return "".join(buf)
+
+
+def split_subtitle_cues(
+    text: str,
+    start_sec: float,
+    end_sec: float,
+    max_chars_per_line: int,
+    max_lines: int,
+) -> List[srt.Subtitle]:
+    raw = (text or "").strip()
+    if not raw:
+        return []
+
+    max_chars = int(max(4, max_chars_per_line))
+    max_ln = int(max(1, max_lines))
+
+    splitter = re.compile(r"([。！？!?；;，,、])")
+    parts = splitter.split(raw)
+    phrases: List[str] = []
+    buf = ""
+    for p in parts:
+        if not p:
+            continue
+        if splitter.fullmatch(p):
+            buf += p
+            phrases.append(buf.strip())
+            buf = ""
+        else:
+            buf += p
+    if buf.strip():
+        phrases.append(buf.strip())
+
+    lines: List[str] = []
+    current = ""
+    for ph in phrases:
+        ph = ph.strip()
+        if not ph:
+            continue
+        while ph:
+            room = max_chars - len(current)
+            if room <= 0:
+                lines.append(current)
+                current = ""
+                room = max_chars
+            if len(ph) <= room:
+                current += ph
+                ph = ""
+            else:
+                current += ph[:room]
+                ph = ph[room:]
+                lines.append(current)
+                current = ""
+    if current.strip():
+        lines.append(current.strip())
+
+    if not lines:
+        lines = [raw]
+
+    cue_texts: List[str] = []
+    for i in range(0, len(lines), max_ln):
+        cue_texts.append("\n".join(lines[i : i + max_ln]))
+
+    seg_dur = float(max(0.0, end_sec - start_sec))
+    if seg_dur <= 0.0:
+        return []
+
+    weights = []
+    for ct in cue_texts:
+        w = len(ct.replace("\n", "").replace(" ", ""))
+        weights.append(max(1, w))
+    total_w = float(sum(weights) or 1.0)
+
+    min_cue = 0.8
+    effective_min = float(min(min_cue, seg_dur / max(1, len(cue_texts))))
+    raw_durs = [seg_dur * (w / total_w) for w in weights]
+    durs = raw_durs[:]
+
+    fixed = [False] * len(durs)
+    remaining = seg_dur
+    remaining_w = total_w
+    for i in range(len(durs)):
+        if durs[i] < effective_min:
+            durs[i] = effective_min
+            fixed[i] = True
+            remaining -= durs[i]
+            remaining_w -= weights[i]
+
+    if remaining > 0 and remaining_w > 0:
+        for i in range(len(durs)):
+            if fixed[i]:
+                continue
+            durs[i] = remaining * (weights[i] / remaining_w)
+
+    if len(durs) > 0:
+        total = float(sum(durs))
+        if total > 0:
+            durs[-1] += seg_dur - total
+        durs[-1] = float(max(0.05, durs[-1]))
+
+    subs: List[srt.Subtitle] = []
+    t = float(start_sec)
+    for i, ct in enumerate(cue_texts):
+        dur = float(durs[i]) if i < len(durs) else 0.0
+        if dur <= 0.0:
+            continue
+        s = t
+        e = min(end_sec, s + dur)
+        if e <= s:
+            continue
+        subs.append(
+            srt.Subtitle(
+                index=0,
+                start=timedelta(seconds=s),
+                end=timedelta(seconds=e),
+                content=ct,
+            )
+        )
+        t = e
+        if t >= end_sec - 1e-6:
+            break
+
+    if subs:
+        subs[-1].end = timedelta(seconds=float(end_sec))
+    return subs
 
 
 def write_srt(subtitles: List[srt.Subtitle], out_path: str) -> None:
@@ -111,23 +312,197 @@ def write_srt(subtitles: List[srt.Subtitle], out_path: str) -> None:
     logger.info("字幕文件已生成: {}", out_path)
 
 
-def burn_subtitles(input_path: str, srt_path: str, output_path: str) -> None:
-    ensure_dir(output_path)
-    filter_arg = f"subtitles='{escape_ffmpeg_filter_path(srt_path)}'"
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        input_path,
-        "-vf",
-        filter_arg,
-        "-c:a",
-        "copy",
-        output_path,
+def has_ffmpeg_filter(filter_name: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return f" {filter_name} " in result.stdout
+    except Exception:
+        return False
+
+
+def escape_ffmpeg_drawtext_text(text: str) -> str:
+    t = text.replace("\\", "\\\\")
+    t = t.replace(":", "\\:")
+    t = t.replace(",", "\\,")
+    t = t.replace("'", "\\'")
+    t = t.replace("%", "\\%")
+    t = t.replace("\n", "\\n")
+    return t
+
+
+def resolve_fontfile(font: Optional[str]) -> Optional[str]:
+    if not font:
+        return None
+    if os.path.exists(font):
+        return font
+    candidates = [
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/Library/Fonts/Arial Unicode.ttf",
     ]
-    logger.info("运行 FFmpeg 压制硬字幕")
-    subprocess.run(cmd, check=True)
-    logger.info("已生成带硬字幕的视频: {}", output_path)
+    if "pingfang" in font.lower():
+        for p in candidates:
+            if os.path.exists(p):
+                return p
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def burn_subtitles(
+    input_path: str,
+    srt_path: str,
+    output_path: str,
+    font: Optional[str],
+    font_size: int,
+    margin_v: int,
+    alignment: str,
+    box: bool,
+    fps: int,
+    bitrate: str,
+) -> None:
+    ensure_dir(output_path)
+    srt_abs = os.path.abspath(srt_path)
+
+    if has_ffmpeg_filter("subtitles"):
+        align_raw = (alignment or "bottom").strip().lower()
+        align_code = 8 if align_raw in {"top", "top_center", "top-center"} else 2
+        style_items: List[str] = []
+        if font:
+            style_items.append(f"FontName={font}")
+        if font_size:
+            style_items.append(f"FontSize={int(font_size)}")
+        if margin_v:
+            style_items.append(f"MarginV={int(margin_v)}")
+        style_items.append(f"Alignment={int(align_code)}")
+        if box:
+            style_items.extend(
+                [
+                    "BorderStyle=3",
+                    "Outline=0",
+                    "Shadow=0",
+                    "BackColour=&H80000000",
+                ]
+            )
+        style = f":force_style='{','.join(style_items)}'" if style_items else ""
+        filter_arg = f"subtitles=filename='{escape_ffmpeg_filter_path(srt_abs)}':charenc=UTF-8{style}"
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            input_path,
+            "-vf",
+            filter_arg,
+            "-c:v",
+            "libx264",
+            "-b:v",
+            str(bitrate),
+            "-r",
+            str(int(fps)),
+            "-c:a",
+            "copy",
+            output_path,
+        ]
+        logger.info("运行 FFmpeg 压制硬字幕")
+        subprocess.run(cmd, check=True)
+        logger.info("已生成带硬字幕的视频: {}", output_path)
+        return
+
+    fontfile = resolve_fontfile(font) or resolve_fontfile("PingFang")
+    if not fontfile:
+        raise RuntimeError("未找到可用中文字体文件，请在 subtitle.font 里填入字体文件绝对路径")
+
+    with open(srt_abs, "r", encoding="utf-8", errors="replace") as f:
+        subs = list(srt.parse(f.read()))
+
+    base = mp.VideoFileClip(input_path)
+    try:
+        font_size = int(font_size or 52)
+        font_obj = ImageFont.truetype(fontfile, font_size)
+
+        def wrap_text(text: str, max_width: int) -> List[str]:
+            lines: List[str] = []
+            current = ""
+            for ch in (text or "").replace("\r\n", "\n").replace("\r", "\n"):
+                if ch == "\n":
+                    lines.append(current)
+                    current = ""
+                    continue
+                candidate = current + ch
+                w, _ = font_obj.getsize(candidate)
+                if w <= max_width or not current:
+                    current = candidate
+                else:
+                    lines.append(current)
+                    current = ch
+            if current:
+                lines.append(current)
+            return [ln for ln in lines if ln.strip() != ""]
+
+        overlays: List[mp.VideoClip] = []
+        margin_x = 60
+        max_text_width = int(base.w - margin_x * 2)
+        for sub in subs:
+            start = float(sub.start.total_seconds())
+            end = float(sub.end.total_seconds())
+            if end <= start:
+                continue
+            lines = wrap_text(sub.content, max_text_width)
+            if not lines:
+                continue
+
+            line_h = int(font_size * 1.25)
+            pad_y = 16
+            box_h = pad_y * 2 + line_h * len(lines)
+            box_w = int(base.w)
+
+            img = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            if box:
+                draw.rectangle([0, 0, box_w, box_h], fill=(0, 0, 0, 140))
+
+            y = pad_y
+            for ln in lines:
+                w, _ = font_obj.getsize(ln)
+                x = int((box_w - w) / 2)
+                draw.text((x, y), ln, font=font_obj, fill=(255, 255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0, 255))
+                y += line_h
+
+            rgba = np.array(img)
+            rgb = rgba[:, :, :3]
+            alpha = (rgba[:, :, 3] / 255.0).astype(np.float32)
+
+            align_raw = (alignment or "bottom").strip().lower()
+            if align_raw in {"top", "top_center", "top-center"}:
+                y_pos = int(max(0, margin_v))
+            else:
+                y_pos = int(max(0, base.h - box_h - margin_v))
+            clip = mp.ImageClip(rgb).set_start(start).set_end(end).set_position(("center", y_pos))
+            mask = mp.ImageClip(alpha, ismask=True).set_start(start).set_end(end).set_position(("center", y_pos))
+            overlays.append(clip.set_mask(mask))
+
+        composed = mp.CompositeVideoClip([base] + overlays).set_audio(base.audio)
+        try:
+            composed.write_videofile(
+                output_path,
+                fps=int(fps),
+                bitrate=str(bitrate),
+                codec="libx264",
+                audio_codec="aac",
+                threads=4,
+            )
+        finally:
+            composed.close()
+        logger.info("已生成带硬字幕的视频: {}", output_path)
+    finally:
+        base.close()
 
 
 def check_video_properties(video_path: str) -> None:
@@ -195,6 +570,22 @@ class SegmentResult:
     subtitle_text: str
     transition: str
     duration: float
+    voice_duration: float
+
+
+def make_silence(duration: float, sample_rate: int = 44100) -> mp.AudioClip:
+    n = int(max(1, float(duration) * sample_rate))
+    audio = np.zeros((n, 2), dtype=np.float32)
+    return AudioArrayClip(audio, fps=sample_rate).set_duration(float(duration))
+
+
+def pad_audio_to_duration(audio: mp.AudioClip, duration: float) -> mp.AudioClip:
+    target = float(duration)
+    if audio.duration is None:
+        return audio.set_duration(target)
+    if audio.duration >= target:
+        return audio.subclip(0, target)
+    return mp.concatenate_audioclips([audio, make_silence(target - float(audio.duration))]).set_duration(target)
 
 
 def build_segment(
@@ -203,6 +594,9 @@ def build_segment(
     output_size: Tuple[int, int],
     voice: str,
     temp_dir: str,
+    audio_mix: Dict[str, Any],
+    fit_mode: str,
+    duration_mode: str,
 ) -> SegmentResult:
     start_sec = parse_time(str(seg["start"]))
     end_sec = parse_time(str(seg["end"]))
@@ -213,7 +607,9 @@ def build_segment(
     ensure_dir(temp_dir)
     vo_path = os.path.join(temp_dir, f"vo_{stable_hash(vo_text)}.mp3")
     logger.info("生成配音: {}", vo_text[:24])
-    vo_duration = tts_to_file_sync(vo_text, voice, vo_path)
+    tts_to_file_sync(vo_text, voice, vo_path)
+    vo_audio_raw = mp.AudioFileClip(vo_path)
+    vo_duration = float(vo_audio_raw.duration or 0.0)
     if vo_duration <= 0:
         raise RuntimeError("配音时长为 0，可能是 TTS 失败或输出为空")
 
@@ -221,15 +617,53 @@ def build_segment(
     if speed != 1.0:
         base = vfx.speedx(base, factor=speed)
 
-    video = crop_to_vertical_9_16(base, output_size).set_duration(vo_duration)
-    audio = mp.AudioFileClip(vo_path).set_duration(vo_duration)
+    mode = str((audio_mix or {}).get("mode") or "vo_only").lower()
+    original_volume = float((audio_mix or {}).get("original_volume", 0.0 if mode == "vo_only" else 0.75))
+    vo_volume = float((audio_mix or {}).get("vo_volume", 1.0))
+    ducking = (audio_mix or {}).get("ducking") or {}
+    if bool(ducking.get("enabled", False)):
+        original_volume *= db_to_mul(float(ducking.get("reduce_db", 6)))
+
+    dm = (duration_mode or "voice").strip().lower()
+    base_duration = float(base.duration or 0.0)
+    if dm in {"video", "src", "source"}:
+        target_duration = base_duration
+    elif dm in {"max", "longer"}:
+        target_duration = float(max(base_duration, vo_duration))
+    else:
+        target_duration = float(vo_duration)
+
+    video = fit_to_target(base, output_size, fit=fit_mode)
+    if target_duration <= float(video.duration or 0.0):
+        video = video.subclip(0, target_duration)
+    else:
+        video = vfx.freeze(video, t="end", freeze_duration=target_duration - float(video.duration or 0.0))
+    video = video.set_duration(target_duration)
+    vo_audio = pad_audio_to_duration(vo_audio_raw, target_duration)
+
+    orig_audio = base.audio
+    if orig_audio is None:
+        orig_audio = make_silence(target_duration)
+    else:
+        orig_audio = pad_audio_to_duration(orig_audio, target_duration)
+
+    if mode == "original_plus_vo":
+        mixed = mp.CompositeAudioClip(
+            [
+                afx.volumex(orig_audio, original_volume),
+                afx.volumex(vo_audio, vo_volume),
+            ]
+        ).set_duration(target_duration)
+    else:
+        mixed = afx.volumex(vo_audio, vo_volume).set_duration(target_duration)
 
     return SegmentResult(
         video=video.without_audio(),
-        audio=audio,
+        audio=mixed,
         subtitle_text=vo_text,
         transition=transition,
-        duration=float(vo_duration),
+        duration=float(target_duration),
+        voice_duration=float(vo_duration),
     )
 
 
@@ -248,6 +682,9 @@ def run_auto_edit(
 
     source_videos: Dict[str, str] = config.get("source_videos") or {}
     segments_info: List[Dict[str, Any]] = config.get("segments") or []
+    tts_config: Dict[str, Any] = config.get("tts") or {}
+    subtitle_config: Dict[str, Any] = config.get("subtitle") or {}
+    audio_mix_config: Dict[str, Any] = config.get("audio_mix") or {}
     bgm_config: Dict[str, Any] = config.get("bgm") or {}
     output_config: Dict[str, Any] = config.get("output") or {}
 
@@ -259,18 +696,29 @@ def run_auto_edit(
     if fps_override is not None:
         output_config["fps"] = int(fps_override)
 
-    voice = voice_override or DEFAULT_VOICE
+    voice = voice_override or str(tts_config.get("voice") or DEFAULT_VOICE)
+    duration_mode = str(tts_config.get("duration_mode") or "voice")
 
-    resolution = output_config.get("resolution") or [1080, 1920]
+    resolution = output_config.get("resolution")
+    if not resolution:
+        aspect = str(output_config.get("aspect") or "").strip()
+        if aspect and ":" in aspect:
+            w_s, h_s = aspect.split(":", 1)
+            w_i, h_i = int(w_s), int(h_s)
+            base_w = 1080
+            resolution = [base_w, int(base_w * h_i / w_i)]
+        else:
+            resolution = [1080, 1920]
     if not isinstance(resolution, list) or len(resolution) != 2:
         raise ValueError("output.resolution 必须是长度为 2 的数组，例如 [1080, 1920]")
     target_size = (int(resolution[0]), int(resolution[1]))
+    fit_value = output_config.get("fit") or output_config.get("fit_mode")
+    if fit_value:
+        fit_mode = str(fit_value)
+    else:
+        fit_mode = "contain" if output_config.get("basename") or output_config.get("aspect") else "cover"
 
-    main_video_path = str(output_config.get("path") or "projects/yzz_ep1/output/yzz_ep1_demo.mp4")
-    srt_path = str(output_config.get("srt_path") or "projects/yzz_ep1/output/yzz_ep1_demo.srt")
-    final_with_subs_path = str(
-        output_config.get("final_with_subs_path") or "projects/yzz_ep1/output/yzz_ep1_demo_hardsub.mp4"
-    )
+    main_video_path, srt_path, final_with_subs_path = compute_output_paths(output_config)
     fps = int(output_config.get("fps") or 30)
     bitrate = str(output_config.get("bitrate") or "10000k")
 
@@ -284,6 +732,9 @@ def run_auto_edit(
     segment_results: List[SegmentResult] = []
     subtitles: List[srt.Subtitle] = []
     timeline = 0.0
+    max_chars_per_line = int(subtitle_config.get("max_chars_per_line") or 18)
+    max_lines = int(subtitle_config.get("max_lines") or 2)
+    subtitle_timing = str(subtitle_config.get("timing") or "voice").strip().lower()
 
     for idx, seg in enumerate(segments_info):
         src_key = seg.get("source")
@@ -295,7 +746,16 @@ def run_auto_edit(
         if not os.path.exists(src_path):
             raise FileNotFoundError(f"片源文件不存在: {src_path}")
 
-        result = build_segment(seg, src_path, target_size, voice, temp_dir)
+        result = build_segment(
+            seg,
+            src_path,
+            target_size,
+            voice,
+            temp_dir,
+            audio_mix=audio_mix_config,
+            fit_mode=fit_mode,
+            duration_mode=duration_mode,
+        )
 
         if segment_results:
             prev = segment_results[-1]
@@ -305,14 +765,26 @@ def run_auto_edit(
 
         start_time = timeline
         end_time = start_time + result.duration
-        subtitles.append(
+        if subtitle_timing in {"voice", "audio", "tts"}:
+            end_time_for_sub = start_time + float(min(result.voice_duration, result.duration))
+        else:
+            end_time_for_sub = end_time
+        for sub in split_subtitle_cues(
+            result.subtitle_text,
+            start_sec=float(start_time),
+            end_sec=float(end_time_for_sub),
+            max_chars_per_line=max_chars_per_line,
+            max_lines=max_lines,
+        ) or [
             srt.Subtitle(
-                index=len(subtitles) + 1,
+                index=0,
                 start=timedelta(seconds=start_time),
-                end=timedelta(seconds=end_time),
+                end=timedelta(seconds=end_time_for_sub),
                 content=result.subtitle_text,
             )
-        )
+        ]:
+            sub.index = len(subtitles) + 1
+            subtitles.append(sub)
         timeline = end_time
         segment_results.append(result)
 
@@ -337,7 +809,21 @@ def run_auto_edit(
 
         final_video = final_video.set_audio(final_audio)
 
-        write_srt(subtitles, srt_path)
+        subtitle_enabled = bool(subtitle_config.get("enabled", True))
+        subtitle_encoding = normalize_encoding(subtitle_config.get("encoding"))
+        subtitle_font = subtitle_config.get("font")
+        subtitle_font_size = int(subtitle_config.get("font_size") or 52)
+        subtitle_margin_v = int(subtitle_config.get("margin_v") or 120)
+        subtitle_alignment = str(subtitle_config.get("alignment") or "bottom")
+        subtitle_box = bool(subtitle_config.get("box", True))
+        if subtitle_font is not None:
+            subtitle_font = str(subtitle_font)
+
+        if subtitle_enabled:
+            ensure_dir(srt_path)
+            with open(srt_path, "w", encoding=subtitle_encoding) as f:
+                f.write(srt.compose(subtitles))
+            logger.info("字幕文件已生成: {}", srt_path)
 
         logger.info("开始导出视频: {}", main_video_path)
         final_video.write_videofile(
@@ -354,7 +840,20 @@ def run_auto_edit(
         check_video_properties(main_video_path)
 
         if burn_subs:
-            burn_subtitles(main_video_path, srt_path, final_with_subs_path)
+            if not subtitle_enabled:
+                raise ValueError("subtitle.enabled=false 时无法压制硬字幕")
+            burn_subtitles(
+                main_video_path,
+                srt_path,
+                final_with_subs_path,
+                font=subtitle_font,
+                font_size=subtitle_font_size,
+                margin_v=subtitle_margin_v,
+                alignment=subtitle_alignment,
+                box=subtitle_box,
+                fps=fps,
+                bitrate=bitrate,
+            )
             check_video_properties(final_with_subs_path)
     finally:
         if final_video is not None:

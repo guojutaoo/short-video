@@ -1,52 +1,88 @@
 {
-  "note": "示例配置：仅用于跑通流程，请用 LLM 生成的精准时间戳与文案替换 segments。",
+  "version": "1.1",
+  "note": "雍正王朝第 1 集短视频解说混音脚本（原声+旁白）。本版本依据你提供的带时间戳逐字稿 query-1773984644.txt 重新对齐了关键镜头：逐字稿从 00:04:03 起，说明 00:00-00:04 左右多为片头/前情，成片从朝堂争论处开始剪更贴画面。",
   "source_videos": {
     "yzz_ep1": "/Users/bytedance/Downloads/01.mp4"
   },
+  "tts": {
+    "provider": "edge-tts",
+    "voice": "zh-CN-YunjianNeural",
+    "rate": "-10%",
+    "pitch": "0%"
+  },
+  "subtitle": {
+    "language": "zh",
+    "encoding": "UTF-8",
+    "font": "PingFangSC-Regular",
+    "enabled": true
+  },
+  "audio_mix": {
+    "mode": "original_plus_vo",
+    "original_volume": 0.75,
+    "vo_volume": 1.0,
+    "ducking": {
+      "enabled": true,
+      "reduce_db": 12,
+      "attack_ms": 150,
+      "release_ms": 300,
+      "lookahead_ms": 100
+    }
+  },
   "segments": [
-    {
+   {
+      "id": "seg001",
       "source": "yzz_ep1",
-      "start": "00:00:05.000",
-      "end": "00:00:10.000",
-      "vo_text": "开篇叙事：交代时代背景与矛盾导火索。",
-      "speed": 1.0,
+      "start": "00:04:29.580",
+      "end": "00:04:43.970",
+      "vo_text": "康熙先点明自己早有主张，然后当众逼问太子你有什么主张。这一问把太子问愣了，接下来你看到的沉默和惊慌就是他空心的最好写照。",
+      "mode": "vo_front_back",
+      "transition": "none"
+    },
+    {
+      "id": "seg002",
+      "source": "yzz_ep1",
+      "start": "00:04:43.970",
+      "end": "00:04:56.380",
+      "vo_text": "太子接不上话时，八阿哥抢先出列说自己有话要奏。等他开口用“一条黄河千古泛滥”做起手式，这场舌战的主角就从太子彻底换成了他。",
+      "mode": "vo_front_back",
       "transition": "crossfade"
     },
     {
+      "id": "seg003",
       "source": "yzz_ep1",
-      "start": "00:05:00.000",
-      "end": "00:05:05.500",
-      "vo_text": "主要人物出场：用一句话明确身份与冲突。",
-      "speed": 1.0,
+      "start": "00:05:10.500",
+      "end": "00:05:21.260",
+      "vo_text": "八阿哥接着翻旧账，一边贬历代治河之策，一边把父皇几十年的功劳和诚意抬到最高。等他把这次黄河说成纯属天灾时，朝堂上的责任就被他一句话从人祸推回了老天。",
+      "mode": "vo_front_back",
       "transition": "crossfade"
     },
     {
+      "id": "seg004",
       "source": "yzz_ep1",
-      "start": "00:10:10.000",
-      "end": "00:10:15.000",
-      "vo_text": "关键转折：推动故事进入下一阶段。",
-      "speed": 1.1,
+      "start": "00:05:46.490",
+      "end": "00:05:57.170",
+      "vo_text": "紧接着他提起康熙四十三年的那次大水，说当年各地官府为了从国库掏银子刻意夸大灾情。等你听完他如何描述那些虚高的伤亡数字，也就明白这回奏折里的惨状有多可能被做了手脚。",
+      "mode": "vo_front_back",
       "transition": "crossfade"
     },
     {
+      "id": "seg005",
       "source": "yzz_ep1",
-      "start": "00:20:20.000",
-      "end": "00:20:25.000",
-      "vo_text": "结尾提问或悬念：抛出下集看点。",
-      "speed": 1.0,
-      "transition": ""
+      "start": "00:05:57.170",
+      "end": "00:06:06.090",
+      "vo_text": "顺着这桩旧事，八阿哥干脆放话说自己敢断言，这次灾情也未必像折子上写得那样惊天动地。这一连串漂亮的嘴皮子既帮父皇卸了责，也把未来查账的矛头悄悄指向地方官。",
+      "mode": "vo_front_back",
+      "transition": "crossfade"
     }
   ],
-  "bgm": {
-    "path": "/ABS/PATH/TO/bgm.mp3",
-    "volume": 0.15
-  },
   "output": {
-    "path": "projects/yzz_ep1/output/yzz_ep1_demo.mp4",
-    "srt_path": "projects/yzz_ep1/output/yzz_ep1_demo.srt",
-    "final_with_subs_path": "projects/yzz_ep1/output/yzz_ep1_demo_hardsub.mp4",
-    "resolution": [1080, 1920],
+    "basename": "yzz_ep1_mix_v1",
+    "directory": "projects/yzz_ep1/output",
     "fps": 30,
-    "bitrate": "10000k"
+    "aspect": "3:4",
+    "resolution": [1080, 1440],
+    "bgm": {
+      "enabled": false
+    }
   }
 }

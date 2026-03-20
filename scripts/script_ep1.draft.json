@@ -11,22 +11,6 @@
       "vo_text": "故事一开场就埋下矛盾，所有人都在等一个结果。",
       "speed": 1.0,
       "transition": "crossfade"
-    },
-    {
-      "source": "yzz_ep1",
-      "start": "00:01:20.000",
-      "end": "00:01:26.000",
-      "vo_text": "关键人物出场，看似平静，其实暗流涌动。",
-      "speed": 1.05,
-      "transition": "crossfade"
-    },
-    {
-      "source": "yzz_ep1",
-      "start": "00:03:40.000",
-      "end": "00:03:46.000",
-      "vo_text": "这一句话，直接把局势推向新的方向。",
-      "speed": 1.1,
-      "transition": ""
     }
   ],
   "bgm": {

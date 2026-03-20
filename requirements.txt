@@ -1,4 +1,5 @@
-moviepy
+moviepy==1.0.3
+Pillow<10
 edge-tts
 srt
 numpy

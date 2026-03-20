@@ -70,3 +70,27 @@ python scripts/download_video.py --url "https://www.youtube.com/watch?v=..." --o
 
 参考 [scripts/script_prompt.md](file:///Users/bytedance/Documents/work-file/projects/short_video/scripts/script_prompt.md) 的提示词模板，让 LLM 生成 `segments` 列表（JSON）。
 
+## 6. 视频转字幕/逐字稿（ASR）
+
+安装可选依赖：
+
+```bash
+pip install -r requirements.asr.txt
+```
+
+从视频生成字幕与逐字稿（默认输出到 output/）：
+
+```bash
+python scripts/transcribe_video.py --input /path/to/01.mp4
+```
+
+生成逐字时间戳（若后端不支持会自动降级为逐句时间戳）：
+
+```bash
+python scripts/transcribe_video.py --input /path/to/01.mp4 --word-timestamps
+```
+
+输出文件：
+- output/01.srt：带时间戳字幕
+- output/01.txt：带时间戳逐字稿（逐句）
+- output/01.json：结构化逐字稿（包含可选 words 数组）
