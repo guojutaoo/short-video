@@ -1,0 +1,7 @@
+moviepy
+edge-tts
+srt
+numpy
+yt-dlp
+loguru
+ffmpeg-python

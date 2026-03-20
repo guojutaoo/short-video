@@ -1,0 +1,52 @@
+{
+  "note": "示例配置：仅用于跑通流程，请用 LLM 生成的精准时间戳与文案替换 segments。",
+  "source_videos": {
+    "yzz_ep1": "/Users/bytedance/Downloads/01.mp4"
+  },
+  "segments": [
+    {
+      "source": "yzz_ep1",
+      "start": "00:00:05.000",
+      "end": "00:00:10.000",
+      "vo_text": "开篇叙事：交代时代背景与矛盾导火索。",
+      "speed": 1.0,
+      "transition": "crossfade"
+    },
+    {
+      "source": "yzz_ep1",
+      "start": "00:05:00.000",
+      "end": "00:05:05.500",
+      "vo_text": "主要人物出场：用一句话明确身份与冲突。",
+      "speed": 1.0,
+      "transition": "crossfade"
+    },
+    {
+      "source": "yzz_ep1",
+      "start": "00:10:10.000",
+      "end": "00:10:15.000",
+      "vo_text": "关键转折：推动故事进入下一阶段。",
+      "speed": 1.1,
+      "transition": "crossfade"
+    },
+    {
+      "source": "yzz_ep1",
+      "start": "00:20:20.000",
+      "end": "00:20:25.000",
+      "vo_text": "结尾提问或悬念：抛出下集看点。",
+      "speed": 1.0,
+      "transition": ""
+    }
+  ],
+  "bgm": {
+    "path": "/ABS/PATH/TO/bgm.mp3",
+    "volume": 0.15
+  },
+  "output": {
+    "path": "projects/yzz_ep1/output/yzz_ep1_demo.mp4",
+    "srt_path": "projects/yzz_ep1/output/yzz_ep1_demo.srt",
+    "final_with_subs_path": "projects/yzz_ep1/output/yzz_ep1_demo_hardsub.mp4",
+    "resolution": [1080, 1920],
+    "fps": 30,
+    "bitrate": "10000k"
+  }
+}
